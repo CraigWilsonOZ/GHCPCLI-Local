@@ -1,0 +1,8 @@
+.env
+core-data/
+valkey-data/
+__pycache__/
+
+# Live config holds a real secret_key; generated from settings.yml.example by setup
+core-config/settings.yml
+!core-config/settings.yml.example

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "searxng": {
+      "type": "stdio",
+      "command": "/path/to/GHCPCLI-Local/SearXNG-MCP/start.sh",
+      "env": {
+        "SEARXNG_BASE_URL": "http://127.0.0.1:18181"
+      }
+    }
+  }
+}

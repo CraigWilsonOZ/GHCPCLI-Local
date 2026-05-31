@@ -1,0 +1,49 @@
+use_default_settings: true
+
+general:
+  instance_name: "SearXNG Local"
+  debug: false
+  contact_url: false
+  enable_metrics: false
+
+search:
+  safe_search: 0
+  autocomplete: "google"
+  default_lang: "auto"
+  formats:
+    - html
+    - json
+
+server:
+  secret_key: "CHANGE_ME_GENERATE_A_RANDOM_KEY"
+  image_proxy: true
+  port: 8080
+  bind_address: "0.0.0.0"
+  limit_referer: true
+
+ui:
+  static_use_hash: true
+  default_theme: simple
+  theme_args:
+    simple_style: auto
+
+engines:
+  - name: google
+    engine: google
+    shortcut: g
+    disabled: false
+
+  - name: bing
+    engine: bing
+    shortcut: b
+    disabled: false
+
+  - name: duckduckgo
+    engine: duckduckgo
+    shortcut: ddg
+    disabled: false
+
+  - name: wikipedia
+    engine: wikipedia
+    shortcut: wp
+    disabled: false

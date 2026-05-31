@@ -1,0 +1,293 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    First-run setup for GHCPCLI Local on Windows.
+
+.DESCRIPTION
+    Run this once after cloning the repository. It will:
+
+    1. Verify hard requirements (curl, python3, uv, docker)
+    2. Interactively prompt for backend URLs and default models, then write
+       .env (skipped if .env already exists - delete it to reconfigure)
+    3. Install the SearXNG MCP Python server via uv sync into SearXNG-MCP/.venv/
+    4. Create searxng\.env from .env.example if not already present
+    5. Generate a unique SearXNG secret key and write it into settings.yml
+       (skipped if the file is not writable by the current user)
+    6. Write the correct absolute path into .mcp.json so MCP clients can
+       find start.ps1 regardless of where the repo was cloned
+
+.PARAMETER NoMcp
+    Skip the SearXNG MCP Python venv installation.
+
+.PARAMETER NoSearxng
+    Skip both MCP venv and SearXNG Docker config steps.
+
+.EXAMPLE
+    .\setup.ps1
+
+.EXAMPLE
+    .\setup.ps1 -NoMcp
+
+.EXAMPLE
+    .\setup.ps1 -NoSearxng
+#>
+[CmdletBinding()]
+param(
+    [switch]$NoMcp,
+    [switch]$NoSearxng
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$ScriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
+$SetupMcp     = -not $NoMcp -and -not $NoSearxng
+$SetupSearxng = -not $NoSearxng
+
+function Write-Ok($msg)   { Write-Host "[ OK ] $msg" -ForegroundColor Green }
+function Write-Info($msg) { Write-Host "[INFO] $msg" -ForegroundColor Cyan }
+function Write-Warn($msg) { Write-Host "[WARN] $msg" -ForegroundColor Yellow }
+function Write-Err($msg)  { Write-Host "[ERROR] $msg" -ForegroundColor Red }
+function Write-Step($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }
+
+function Die($msg) {
+    Write-Err $msg
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
+# Step 1 - Check requirements
+# ---------------------------------------------------------------------------
+Write-Step 'Checking requirements'
+
+function Test-Cmd($name, $hint) {
+    if (Get-Command $name -ErrorAction SilentlyContinue) {
+        Write-Ok "$name found"
+    } else {
+        Write-Warn "$name not found - $hint"
+    }
+}
+
+Test-Cmd 'python3' 'install Python 3.11+ from https://www.python.org'
+Test-Cmd 'uv'      'install uv from https://docs.astral.sh/uv/getting-started/installation/'
+Test-Cmd 'docker'  'install Docker Desktop from https://docs.docker.com/desktop/install/windows-install/'
+
+if (Get-Command 'copilot' -ErrorAction SilentlyContinue) {
+    Write-Ok 'copilot found'
+} else {
+    Write-Warn 'copilot CLI not found - install with: winget install GitHub.Copilot'
+}
+
+# ---------------------------------------------------------------------------
+# Step 2 - Configure backend endpoints
+# ---------------------------------------------------------------------------
+$EnvFile = Join-Path $ScriptDir '.env'
+
+if (Test-Path $EnvFile) {
+    Write-Ok '.env already exists - skipping configuration (delete it to reconfigure)'
+} else {
+    Write-Step 'Configuring backend endpoints'
+    Write-Host '  Press Enter to accept the default shown in brackets.'
+    Write-Host ''
+
+    function Prompt-Value($prompt, $default) {
+        $input = Read-Host $prompt
+        if ($input.Trim()) { $input.Trim() } else { $default }
+    }
+
+    Write-Host 'Default backend [llamacpp]:' -ForegroundColor White
+    $backend = Prompt-Value '  ollama / llamacpp / lmstudio' 'llamacpp'
+
+    Write-Host ''
+    Write-Host 'Ollama' -ForegroundColor White
+    $ollamaUrl   = Prompt-Value '  URL   [http://localhost:11434]' 'http://localhost:11434'
+    $ollamaModel = Prompt-Value '  Model [qwen3.6:35b]' 'qwen3.6:35b'
+
+    Write-Host ''
+    Write-Host 'llama.cpp' -ForegroundColor White
+    $llamacppUrl   = Prompt-Value '  URL   [http://localhost:28080/v1]' 'http://localhost:28080/v1'
+    $llamacppModel = Prompt-Value '  Model [Qwen3.6-35B-A3B-UD-Q4_K_M.gguf]' 'Qwen3.6-35B-A3B-UD-Q4_K_M.gguf'
+
+    Write-Host ''
+    Write-Host 'LM Studio' -ForegroundColor White
+    $lmstudioUrl   = Prompt-Value '  URL   [http://127.0.0.1:1234/v1]' 'http://127.0.0.1:1234/v1'
+    $lmstudioModel = Prompt-Value '  Model [qwen/qwen3-8b]' 'qwen/qwen3-8b'
+
+    # Single-quote every user value so bash cannot interpret $() or backticks
+    # when copilot-local.sh sources this file. Embedded single quotes are escaped
+    # using the '\'' sequence, which is safe in both bash and sh.
+    function Format-BashValue([string]$v) { "'" + $v.Replace("'", "'\''") + "'" }
+
+    $date           = Get-Date -Format 'dd/MM/yyyy'
+    $backendQ       = Format-BashValue $backend
+    $ollamaUrlQ     = Format-BashValue $ollamaUrl
+    $ollamaModelQ   = Format-BashValue $ollamaModel
+    $llamacppUrlQ   = Format-BashValue $llamacppUrl
+    $llamacppModelQ = Format-BashValue $llamacppModel
+    $lmstudioUrlQ   = Format-BashValue $lmstudioUrl
+    $lmstudioModelQ = Format-BashValue $lmstudioModel
+
+    $envContent = @"
+# GHCPCLI Local - user configuration
+# Generated by setup.ps1 on $date. Re-run setup.ps1 (after deleting this file) to reconfigure.
+# Values here override script defaults but are overridden by CLI parameters.
+
+DEFAULT_BACKEND=$backendQ
+
+DEFAULT_OLLAMA_URL=$ollamaUrlQ
+DEFAULT_OLLAMA_MODEL=$ollamaModelQ
+
+DEFAULT_LLAMACPP_URL=$llamacppUrlQ
+DEFAULT_LLAMACPP_MODEL=$llamacppModelQ
+
+DEFAULT_LMSTUDIO_URL=$lmstudioUrlQ
+DEFAULT_LMSTUDIO_MODEL=$lmstudioModelQ
+"@
+    Set-Content -Path $EnvFile -Value $envContent -Encoding UTF8 -NoNewline
+    Add-Content -Path $EnvFile -Value ''
+    Write-Ok 'Written .env'
+}
+
+# ---------------------------------------------------------------------------
+# Step 3 - SearXNG MCP: install Python venv
+# ---------------------------------------------------------------------------
+if ($SetupMcp) {
+    Write-Step 'Setting up SearXNG MCP server'
+
+    $McpDir = Join-Path $ScriptDir 'SearXNG-MCP'
+
+    if (-not (Test-Path $McpDir)) {
+        Write-Warn 'SearXNG-MCP\ directory not found - skipping'
+    } else {
+        Write-Info 'Installing searxng-mcp package...'
+        & uv sync --project $McpDir --quiet
+        if ($LASTEXITCODE -ne 0) { Die 'uv sync failed. Check uv is installed and SearXNG-MCP\pyproject.toml is present.' }
+        Write-Ok 'SearXNG MCP server installed'
+
+        $McpEnv = Join-Path $McpDir '.env'
+        $McpEnvExample = Join-Path $McpDir '.env.example'
+        if (-not (Test-Path $McpEnv)) {
+            Copy-Item $McpEnvExample $McpEnv
+            Write-Info 'Created SearXNG-MCP\.env - edit SEARXNG_BASE_URL if needed'
+        } else {
+            Write-Ok 'SearXNG-MCP\.env already exists'
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Step 4 - SearXNG Docker: .env and secret key
+# ---------------------------------------------------------------------------
+if ($SetupSearxng) {
+    Write-Step 'Configuring SearXNG Docker stack'
+
+    $SearxngDir = Join-Path $ScriptDir 'searxng'
+
+    if (-not (Test-Path $SearxngDir)) {
+        Write-Warn 'searxng\ directory not found - skipping'
+    } else {
+        $SearxngEnv        = Join-Path $SearxngDir '.env'
+        $SearxngEnvExample = Join-Path $SearxngDir '.env.example'
+
+        if (-not (Test-Path $SearxngEnv)) {
+            Copy-Item $SearxngEnvExample $SearxngEnv
+            Write-Ok 'Created searxng\.env from example'
+        } else {
+            Write-Ok 'searxng\.env already exists'
+        }
+
+        # settings.yml holds a real secret_key, so it is gitignored and generated
+        # from settings.yml.example on first run.
+        $Settings        = Join-Path $SearxngDir 'core-config\settings.yml'
+        $SettingsExample = Join-Path $SearxngDir 'core-config\settings.yml.example'
+        if (-not (Test-Path $Settings)) {
+            if (Test-Path $SettingsExample) {
+                Copy-Item $SettingsExample $Settings
+                Write-Ok 'Created searxng\core-config\settings.yml from example'
+            } else {
+                Write-Warn 'settings.yml.example not found - cannot create settings.yml'
+            }
+        }
+
+        if ((Test-Path $Settings) -and (Get-Content $Settings -Raw) -match 'CHANGE_ME_GENERATE_A_RANDOM_KEY') {
+            try {
+                $rng    = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+                $buf    = New-Object byte[] 32
+                $rng.GetBytes($buf)
+                $rng.Dispose()
+                $newKey = ($buf | ForEach-Object { '{0:x2}' -f $_ }) -join ''
+                $content = Get-Content $Settings -Raw
+                $content = $content -replace 'CHANGE_ME_GENERATE_A_RANDOM_KEY', $newKey
+                Set-Content -Path $Settings -Value $content -Encoding UTF8 -NoNewline
+                Write-Ok 'Generated and applied a new SearXNG secret key'
+            } catch {
+                Write-Warn 'settings.yml is not writable by the current user.'
+                Write-Warn 'Manually replace CHANGE_ME_GENERATE_A_RANDOM_KEY in:'
+                Write-Warn "  $Settings"
+                Write-Warn 'Generate a key with: .\searxng\manage.ps1 secret-key'
+            }
+        } else {
+            Write-Ok 'SearXNG secret key is already set'
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Step 5 - Generate .mcp.json pointing directly at the venv executable.
+# .mcp.json is gitignored (machine-specific absolute path).
+#
+# The command points straight at .venv\Scripts\searxng-mcp.exe rather than at a
+# PowerShell wrapper. MCP uses newline-delimited JSON-RPC over stdio; a
+# PowerShell wrapper sits in that stream and re-encodes it (BOM, UTF-16/UTF-8,
+# CRLF), corrupting the protocol so the client cannot connect. Spawning the exe
+# directly leaves stdin/stdout untouched. Environment is supplied via the env
+# block below, so no wrapper is needed to load .env.
+# ---------------------------------------------------------------------------
+Write-Step 'Generating .mcp.json'
+
+$McpJson = Join-Path $ScriptDir '.mcp.json'
+$McpExe  = Join-Path $ScriptDir 'SearXNG-MCP\.venv\Scripts\searxng-mcp.exe'
+
+if (-not (Test-Path $McpExe)) {
+    Write-Warn "searxng-mcp.exe not found at $McpExe"
+    Write-Warn 'Run setup.ps1 without -NoMcp (or run: uv sync --project SearXNG-MCP) first.'
+    Write-Warn 'Writing .mcp.json anyway with the expected path.'
+}
+
+$mcpConfig = [ordered]@{
+    mcpServers = [ordered]@{
+        searxng = [ordered]@{
+            type    = 'stdio'
+            command = $McpExe
+            args    = @()
+            env     = [ordered]@{
+                SEARXNG_BASE_URL = 'http://127.0.0.1:18181'
+            }
+        }
+    }
+}
+$mcpConfig | ConvertTo-Json -Depth 10 | Set-Content -Path $McpJson -Encoding UTF8
+Write-Ok "Generated .mcp.json with command path: $McpExe"
+
+# ---------------------------------------------------------------------------
+# Done
+# ---------------------------------------------------------------------------
+Write-Host ''
+Write-Host 'Setup complete.' -ForegroundColor Green
+Write-Host ''
+Write-Host 'Next steps:'
+Write-Host ''
+Write-Host '  1. Start SearXNG (required for web search):'
+Write-Host '       cd searxng ; .\manage.ps1 start ; cd ..'
+Write-Host ''
+Write-Host '  2. Start your LLM backend (see README.md - Backend Setup):'
+Write-Host '       Ollama:    ollama serve  (then: ollama pull qwen3.6:35b)'
+Write-Host '       llama.cpp: llama-server --model C:\path\to\model.gguf --port 28080'
+Write-Host '       LM Studio: start the Local Server from the LM Studio UI'
+Write-Host ''
+Write-Host '  3. Launch Copilot:'
+Write-Host '       .\copilot-local.ps1 -Backend ollama   -Model qwen3.6:35b'
+Write-Host '       .\copilot-local.ps1 -Backend llamacpp -Model Qwen3.6-35B-A3B-UD-Q4_K_M.gguf'
+Write-Host '       .\copilot-local.ps1 -Backend lmstudio -Model qwen/qwen3-8b'
+Write-Host ''
+Write-Host '  Run .\copilot-local.ps1 -? for all options.'
